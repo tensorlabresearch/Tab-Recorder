@@ -1,0 +1,27 @@
+/// CPU reference for `matmul_f32` (ops.md): y[M,N] = x[M,K] · W[N,K]ᵀ + b[N], W in LINEAR_NK.
+/// Spike-grade: correct and blocked for cache reuse. tr-br7.1 owns the tuned version.
+namespace tr.tensor
+
+/// Multiply with f32 storage and f64 accumulation (matches the fixture reference closely).
+/// `b` may be empty (no bias). Traps on shape mismatch.
+pub fn matmul_f32(x: [f32], w: [f32], b: [f32], m: u64, k: u64, n: u64) -> Vec<f32> {
+    assert x.len() == m * k
+    assert w.len() == n * k
+    assert b.len() == 0 || b.len() == n
+    let y: Vec<f32> = Vec.filled(m * n, 0.0f32)
+    for i in 0..m {
+        let xr = i * k
+        for j in 0..n {
+            let wr = j * k
+            let acc: f64 = 0.0
+            for t in 0..k {
+                acc += x[xr + t].to_f64() * w[wr + t].to_f64()
+            }
+            if b.len() > 0 {
+                acc += b[j].to_f64()
+            }
+            y.set(i * n + j, acc.to_f32()) ?? ()
+        }
+    }
+    y
+}

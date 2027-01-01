@@ -1,0 +1,44 @@
+namespace tr.harness
+
+fn f32_bytes(v: [f32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for x in v {
+        b.push_u32_le(std.f32.to_bits(x))
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "matmul case emits a valid stream and a CPU output" {
+    let h = trh_new()
+    assert h != 0u64
+    let x: Vec<f32> = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32]
+    let w: Vec<f32> = [1.0f32, 0.0f32, -1.0f32, 0.5f32, 0.5f32, 0.5f32]
+    let b: Vec<f32> = [0.25f32, -1.0f32]
+    assert trh_input(h, std.bytes.of_str("in.x").view_of(), f32_bytes(x.view_of()).view_of()) == OK
+    assert trh_input(h, std.bytes.of_str("in.w").view_of(), f32_bytes(w.view_of()).view_of()) == OK
+    assert trh_input(h, std.bytes.of_str("in.b").view_of(), f32_bytes(b.view_of()).view_of()) == OK
+    let case = std.bytes.of_str("{\"op\":\"matmul_f32\",\"m\":2,\"k\":3,\"n\":2,\"variant\":1,\"bias\":true,\"reps\":3}")
+    assert trh_run(h, case.view_of()) == OK
+    let n = trh_cmds_len(h)
+    assert n > 0i32
+    let buf: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    assert trh_cmds(h, mut buf.items.slice_mut(0, n.to_u64())) == n
+    let ops = tr.gpu.decode(buf.view_of())?
+    let dispatches: u64 = 0
+    for op in ops {
+        if op is .Dispatch { .. } {
+            dispatches += 1
+        }
+    }
+    assert dispatches == 3
+    assert trh_output_len(h, std.bytes.of_str("cpu.y").view_of()) == 16i32
+    assert trh_free(h) == OK
+}
+
+test "unknown op is unsupported" {
+    let h = trh_new()
+    let case = std.bytes.of_str("{\"op\":\"nope\",\"m\":1,\"k\":1,\"n\":1,\"variant\":0,\"reps\":1}")
+    assert trh_run(h, case.view_of()) == ERR_UNSUPPORTED
+    assert trh_error_len(h) > 0i32
+    assert trh_free(h) == OK
+}

@@ -1,0 +1,7 @@
+/// Whisper (distil-small.en) encoder/decoder graphs, KV cache, decode loop and BPE tokenizer.
+namespace tr.whisper
+
+/// Package name, used by the scaffold smoke test until real code lands.
+pub fn package_name() -> str {
+    "tr.whisper"
+}

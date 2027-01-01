@@ -1,0 +1,368 @@
+/// WGSL generators per op and the GPU command-stream encoder (see specs/command-stream.md).
+namespace tr.gpu
+
+/// "TRCS" read as a little-endian u32.
+pub const MAGIC: u32 = 0x53435254u32
+pub const VERSION: u16 = 1u16
+pub const HEADER_BYTES: u64 = 16u64
+pub const OP_HEADER_BYTES: u64 = 8u64
+
+pub const OP_CREATE_BUFFER: u16 = 1u16
+pub const OP_UPLOAD_PACK: u16 = 2u16
+pub const OP_UPLOAD_INLINE: u16 = 3u16
+pub const OP_CREATE_PIPELINE: u16 = 4u16
+pub const OP_CREATE_BIND_GROUP: u16 = 5u16
+pub const OP_DISPATCH: u16 = 6u16
+pub const OP_COPY_BUFFER: u16 = 7u16
+pub const OP_READBACK: u16 = 8u16
+pub const OP_SUBMIT: u16 = 9u16
+pub const OP_DESTROY: u16 = 10u16
+pub const OP_MAX: u16 = 10u16
+
+/// Reserved fence value; real fences are in 1..0xFFFFFFFE and strictly increase per engine.
+pub const FENCE_RESERVED: u32 = 0xFFFFFFFFu32
+
+/// GPUBufferUsage flags (command-stream.md "Usage flags"). Blood never sets MAP_*.
+pub const USAGE_MAP_READ: u32 = 0x1u32
+pub const USAGE_MAP_WRITE: u32 = 0x2u32
+pub const USAGE_COPY_SRC: u32 = 0x4u32
+pub const USAGE_COPY_DST: u32 = 0x8u32
+pub const USAGE_UNIFORM: u32 = 0x40u32
+pub const USAGE_STORAGE: u32 = 0x80u32
+
+/// tr_gpu_error codes.
+pub const GPU_ERR_VALIDATION: u32 = 1u32
+pub const GPU_ERR_OOM: u32 = 2u32
+pub const GPU_ERR_DEVICE_LOST: u32 = 3u32
+pub const GPU_ERR_STREAM_REJECTED: u32 = 4u32
+
+/// Package name, used by the scaffold smoke test.
+pub fn package_name() -> str {
+    "tr.gpu"
+}
+
+/// One bind-group entry: a storage or uniform buffer range. `size = 0` binds offset..end.
+@derive(Copy, Eq)
+pub struct Binding {
+    pub binding: u32
+    pub buf: u32
+    pub offset: u64
+    pub size: u64
+}
+
+/// Appends command-stream ops. `finish` writes the stream header.
+pub struct Encoder {
+    priv out: std.bytes.Bytes
+    priv ops: u32
+}
+
+/// One decoded op, field by field (command-stream.md "Opcodes").
+@derive(Eq)
+pub enum Op {
+    CreateBuffer { id: u32, usage: u32, size: u64 }
+    UploadPack { buf: u32, pack: u32, dst_offset: u64, src_offset: u64, len: u64 }
+    UploadInline { buf: u32, dst_offset: u64, bytes: Vec<u8> }
+    CreatePipeline { id: u32, entry: str, wgsl: str }
+    CreateBindGroup { id: u32, pipeline: u32, group: u32, entries: Vec<Binding> }
+    Dispatch { pipeline: u32, x: u32, y: u32, z: u32, groups: Vec<u32> }
+    CopyBuffer { src: u32, dst: u32, src_offset: u64, dst_offset: u64, len: u64 }
+    Readback { buf: u32, tag: u32, offset: u64, len: u64 }
+    Submit { fence: u32 }
+    Destroy { id: u32 }
+}
+
+/// Why a stream was rejected by `decode`.
+@derive(Copy)
+pub enum StreamError {
+    BadHeader
+    BadVersion
+    BadLength
+    Overrun
+    UnknownOp
+    BadPayload
+}
+
+/// Start an empty stream. The header is reserved now and filled in by `finish`.
+pub fn Encoder.new() -> Encoder {
+    let out = std.bytes.Bytes.new()
+    out.resize(HEADER_BYTES, 0)
+    Encoder { out: move out, ops: 0u32 }
+}
+
+/// Write an op header and return its start offset so `end_op` can patch the length.
+priv fn Encoder.begin_op(mut e: Encoder, opcode: u16) -> u64 {
+    let at = e.out.len()
+    e.out.push_u16_le(opcode)
+    e.out.push_u16_le(0u16)
+    e.out.push_u32_le(0u32)
+    at
+}
+
+/// Pad the op to a multiple of 4 bytes and patch its length.
+priv fn Encoder.end_op(mut e: Encoder, at: u64) {
+    pad4(mut e.out)
+    let n = e.out.len() - at
+    e.out.put_u32_le(at + 4, n.to_u32())
+    e.ops += 1
+}
+
+/// `n` rounded up to a multiple of 4.
+pub fn pad4_len(n: u64) -> u64 {
+    (n + 3) / 4 * 4
+}
+
+priv fn pad4(mut b: std.bytes.Bytes) {
+    loop (i: u64 = 0) {
+        if b.len() % 4 == 0 {
+            break
+        }
+        b.push_byte(0)
+        continue(i + 1)
+    }
+}
+
+pub fn Encoder.create_buffer(mut e: Encoder, id: u32, usage: u32, size: u64) {
+    let at = e.begin_op(OP_CREATE_BUFFER)
+    e.out.push_u32_le(id)
+    e.out.push_u32_le(usage)
+    e.out.push_u64_le(size)
+    e.end_op(at)
+}
+
+pub fn Encoder.upload_pack(mut e: Encoder, buf: u32, pack: u32, dst_offset: u64, src_offset: u64, len: u64) {
+    let at = e.begin_op(OP_UPLOAD_PACK)
+    e.out.push_u32_le(buf)
+    e.out.push_u32_le(pack)
+    e.out.push_u64_le(dst_offset)
+    e.out.push_u64_le(src_offset)
+    e.out.push_u64_le(len)
+    e.end_op(at)
+}
+
+pub fn Encoder.upload_inline(mut e: Encoder, buf: u32, dst_offset: u64, bytes: [u8]) {
+    let at = e.begin_op(OP_UPLOAD_INLINE)
+    e.out.push_u32_le(buf)
+    e.out.push_u32_le(pad4_len(bytes.len()).to_u32())
+    e.out.push_u64_le(dst_offset)
+    e.out.push_bytes(bytes)
+    e.end_op(at)
+}
+
+pub fn Encoder.create_pipeline(mut e: Encoder, id: u32, entry: str, wgsl: str) {
+    let at = e.begin_op(OP_CREATE_PIPELINE)
+    e.out.push_u32_le(id)
+    e.out.push_u32_le(entry.len().to_u32())
+    e.out.push_u32_le(wgsl.len().to_u32())
+    e.out.push_str(entry)
+    pad4(mut e.out)
+    e.out.push_str(wgsl)
+    e.end_op(at)
+}
+
+pub fn Encoder.create_bind_group(mut e: Encoder, id: u32, pipeline: u32, group: u32, entries: [Binding]) {
+    let at = e.begin_op(OP_CREATE_BIND_GROUP)
+    e.out.push_u32_le(id)
+    e.out.push_u32_le(pipeline)
+    e.out.push_u32_le(group)
+    e.out.push_u32_le(entries.len().to_u32())
+    for b in entries {
+        e.out.push_u32_le(b.binding)
+        e.out.push_u32_le(b.buf)
+        e.out.push_u64_le(b.offset)
+        e.out.push_u64_le(b.size)
+    }
+    e.end_op(at)
+}
+
+pub fn Encoder.dispatch(mut e: Encoder, pipeline: u32, x: u32, y: u32, z: u32, groups: [u32]) {
+    let at = e.begin_op(OP_DISPATCH)
+    e.out.push_u32_le(pipeline)
+    e.out.push_u32_le(x)
+    e.out.push_u32_le(y)
+    e.out.push_u32_le(z)
+    e.out.push_u32_le(groups.len().to_u32())
+    for g in groups {
+        e.out.push_u32_le(g)
+    }
+    e.end_op(at)
+}
+
+pub fn Encoder.copy_buffer(mut e: Encoder, src: u32, dst: u32, src_offset: u64, dst_offset: u64, len: u64) {
+    let at = e.begin_op(OP_COPY_BUFFER)
+    e.out.push_u32_le(src)
+    e.out.push_u32_le(dst)
+    e.out.push_u64_le(src_offset)
+    e.out.push_u64_le(dst_offset)
+    e.out.push_u64_le(len)
+    e.end_op(at)
+}
+
+pub fn Encoder.readback(mut e: Encoder, buf: u32, tag: u32, offset: u64, len: u64) {
+    let at = e.begin_op(OP_READBACK)
+    e.out.push_u32_le(buf)
+    e.out.push_u32_le(tag)
+    e.out.push_u64_le(offset)
+    e.out.push_u64_le(len)
+    e.end_op(at)
+}
+
+pub fn Encoder.submit(mut e: Encoder, fence: u32) {
+    let at = e.begin_op(OP_SUBMIT)
+    e.out.push_u32_le(fence)
+    e.end_op(at)
+}
+
+pub fn Encoder.destroy(mut e: Encoder, id: u32) {
+    let at = e.begin_op(OP_DESTROY)
+    e.out.push_u32_le(id)
+    e.end_op(at)
+}
+
+/// Number of ops encoded so far.
+pub fn Encoder.op_count(e: Encoder) -> u32 {
+    e.ops
+}
+
+/// Write the header and return the finished stream.
+pub fn Encoder.finish(move e: Encoder) -> Vec<u8> {
+    let out = move e.out
+    let n = out.len()
+    out.put_u32_le(0, MAGIC)
+    out.put_u16_le(4, VERSION)
+    out.put_u16_le(6, 0u16)
+    out.put_u32_le(8, e.ops)
+    out.put_u32_le(12, n.to_u32())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Validate framing and decode every op. Performs the checks the JS executor must make.
+pub fn decode(stream: [u8]) -> Vec<Op> fails { StreamError } {
+    if stream.len() < HEADER_BYTES || std.bytes.load_u32_le(stream, 0) != MAGIC {
+        fail .BadHeader
+    }
+    if std.bytes.load_u16_le(stream, 4) != VERSION {
+        fail .BadVersion
+    }
+    if std.bytes.load_u16_le(stream, 6) != 0u16 {
+        fail .BadHeader
+    }
+    let count = std.bytes.load_u32_le(stream, 8).to_u64()
+    let total = std.bytes.load_u32_le(stream, 12).to_u64()
+    if total != stream.len() {
+        fail .BadLength
+    }
+    let ops: Vec<Op> = []
+    let at: u64 = HEADER_BYTES
+    for _i in 0..count {
+        if at + OP_HEADER_BYTES > total {
+            fail .Overrun
+        }
+        let opcode = std.bytes.load_u16_le(stream, at)
+        let n = std.bytes.load_u32_le(stream, at + 4).to_u64()
+        if std.bytes.load_u16_le(stream, at + 2) != 0u16 {
+            fail .BadPayload
+        }
+        if n < OP_HEADER_BYTES || n % 4 != 0 || at + n > total {
+            fail .Overrun
+        }
+        let op = decode_op(stream, opcode, at + OP_HEADER_BYTES, n - OP_HEADER_BYTES)?
+        ops.push(move op)
+        at += n
+    }
+    if at != total {
+        fail .BadLength
+    }
+    ops
+}
+
+priv fn u32_at(s: [u8], at: u64) -> u32 {
+    std.bytes.load_u32_le(s, at)
+}
+
+priv fn u64_at(s: [u8], at: u64) -> u64 {
+    std.bytes.load_u64_le(s, at)
+}
+
+priv fn need(len: u64, want: u64) fails { StreamError } {
+    if len != want {
+        fail .BadPayload
+    }
+}
+
+priv fn decode_op(s: [u8], opcode: u16, p: u64, len: u64) -> Op fails { StreamError } {
+    if opcode == OP_CREATE_BUFFER {
+        need(len, 16)?
+        return Op.CreateBuffer { id: u32_at(s, p), usage: u32_at(s, p + 4), size: u64_at(s, p + 8) }
+    }
+    if opcode == OP_UPLOAD_PACK {
+        need(len, 32)?
+        return Op.UploadPack { buf: u32_at(s, p), pack: u32_at(s, p + 4), dst_offset: u64_at(s, p + 8), src_offset: u64_at(s, p + 16), len: u64_at(s, p + 24) }
+    }
+    if opcode == OP_UPLOAD_INLINE {
+        if len < 16 {
+            fail .BadPayload
+        }
+        let n = u32_at(s, p + 4).to_u64()
+        need(len, 16 + n)?
+        return Op.UploadInline { buf: u32_at(s, p), dst_offset: u64_at(s, p + 8), bytes: s[p + 16..p + 16 + n].to_vec() }
+    }
+    if opcode == OP_CREATE_PIPELINE {
+        if len < 12 {
+            fail .BadPayload
+        }
+        let en = u32_at(s, p + 4).to_u64()
+        let wn = u32_at(s, p + 8).to_u64()
+        need(len, 12 + pad4_len(en) + pad4_len(wn))?
+        let ea = p + 12
+        let wa = ea + pad4_len(en)
+        let entry = std.text.from_utf8_slice(s[ea..ea + en]) catch {
+            std.Malformed { .. } => fail .BadPayload
+        }
+        let wgsl = std.text.from_utf8_slice(s[wa..wa + wn]) catch {
+            std.Malformed { .. } => fail .BadPayload
+        }
+        return Op.CreatePipeline { id: u32_at(s, p), entry: move entry, wgsl: move wgsl }
+    }
+    if opcode == OP_CREATE_BIND_GROUP {
+        if len < 16 {
+            fail .BadPayload
+        }
+        let n = u32_at(s, p + 12).to_u64()
+        need(len, 16 + 24 * n)?
+        let entries: Vec<Binding> = []
+        for i in 0..n {
+            let a = p + 16 + 24 * i
+            entries.push(Binding { binding: u32_at(s, a), buf: u32_at(s, a + 4), offset: u64_at(s, a + 8), size: u64_at(s, a + 16) })
+        }
+        return Op.CreateBindGroup { id: u32_at(s, p), pipeline: u32_at(s, p + 4), group: u32_at(s, p + 8), entries: move entries }
+    }
+    if opcode == OP_DISPATCH {
+        if len < 20 {
+            fail .BadPayload
+        }
+        let n = u32_at(s, p + 16).to_u64()
+        need(len, 20 + 4 * n)?
+        let groups: Vec<u32> = []
+        for i in 0..n {
+            groups.push(u32_at(s, p + 20 + 4 * i))
+        }
+        return Op.Dispatch { pipeline: u32_at(s, p), x: u32_at(s, p + 4), y: u32_at(s, p + 8), z: u32_at(s, p + 12), groups: move groups }
+    }
+    if opcode == OP_COPY_BUFFER {
+        need(len, 32)?
+        return Op.CopyBuffer { src: u32_at(s, p), dst: u32_at(s, p + 4), src_offset: u64_at(s, p + 8), dst_offset: u64_at(s, p + 16), len: u64_at(s, p + 24) }
+    }
+    if opcode == OP_READBACK {
+        need(len, 24)?
+        return Op.Readback { buf: u32_at(s, p), tag: u32_at(s, p + 4), offset: u64_at(s, p + 8), len: u64_at(s, p + 16) }
+    }
+    if opcode == OP_SUBMIT {
+        need(len, 4)?
+        return Op.Submit { fence: u32_at(s, p) }
+    }
+    if opcode == OP_DESTROY {
+        need(len, 4)?
+        return Op.Destroy { id: u32_at(s, p) }
+    }
+    fail .UnknownOp
+}

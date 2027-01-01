@@ -1,0 +1,5 @@
+Package {
+    name: "tr.pack"
+    version: "0.1.0"
+    caps: []
+}

@@ -1,0 +1,103 @@
+namespace tr.gpu
+
+test "package name is stable" {
+    assert package_name() == "tr.gpu"
+}
+
+test "empty stream is just a header" {
+    let s = Encoder.new().finish()
+    assert s.len() == HEADER_BYTES
+    assert std.bytes.load_u32_le(s.view_of(), 0) == MAGIC
+    let ops = decode(s.view_of())?
+    assert ops.len() == 0
+}
+
+test "every op round-trips field by field" {
+    let store = USAGE_STORAGE | USAGE_COPY_DST | USAGE_COPY_SRC
+    let e = Encoder.new()
+    e.create_buffer(1u32, store, 4096u64)
+    e.create_buffer(4u32, USAGE_STORAGE | USAGE_COPY_DST | USAGE_COPY_SRC, 256u64)
+    e.upload_pack(1u32, 0u32, 0u64, 8192u64, 4096u64)
+    let bytes: Vec<u8> = [1, 2, 3, 4]
+    e.upload_inline(1u32, 16u64, bytes.view_of())
+    e.create_pipeline(2u32, "main", "@compute @workgroup_size(64) fn main() {}")
+    let entries: Vec<Binding> = [Binding { binding: 0u32, buf: 1u32, offset: 0u64, size: 0u64 }]
+    e.create_bind_group(3u32, 2u32, 0u32, entries.view_of())
+    let groups: Vec<u32> = [3u32]
+    e.dispatch(2u32, 16u32, 1u32, 1u32, groups.view_of())
+    e.copy_buffer(1u32, 4u32, 0u64, 0u64, 256u64)
+    e.readback(4u32, 7u32, 0u64, 256u64)
+    e.submit(1u32)
+    e.destroy(3u32)
+    assert e.op_count() == 11u32
+    let s = e.finish()
+    assert s.len() % 4 == 0
+    let ops = decode(s.view_of())?
+    assert ops.len() == 11
+    let want: Vec<Op> = [
+        Op.CreateBuffer { id: 1u32, usage: store, size: 4096u64 },
+        Op.CreateBuffer { id: 4u32, usage: store, size: 256u64 },
+        Op.UploadPack { buf: 1u32, pack: 0u32, dst_offset: 0u64, src_offset: 8192u64, len: 4096u64 },
+        Op.UploadInline { buf: 1u32, dst_offset: 16u64, bytes: [1, 2, 3, 4] },
+        Op.CreatePipeline { id: 2u32, entry: "main", wgsl: "@compute @workgroup_size(64) fn main() {}" },
+        Op.CreateBindGroup { id: 3u32, pipeline: 2u32, group: 0u32, entries: [Binding { binding: 0u32, buf: 1u32, offset: 0u64, size: 0u64 }] },
+        Op.Dispatch { pipeline: 2u32, x: 16u32, y: 1u32, z: 1u32, groups: [3u32] },
+        Op.CopyBuffer { src: 1u32, dst: 4u32, src_offset: 0u64, dst_offset: 0u64, len: 256u64 },
+        Op.Readback { buf: 4u32, tag: 7u32, offset: 0u64, len: 256u64 },
+        Op.Submit { fence: 1u32 },
+        Op.Destroy { id: 3u32 },
+    ]
+    assert ops == want
+}
+
+test "upload_inline zero-pads to 4 and records the padded length" {
+    let e = Encoder.new()
+    let bytes: Vec<u8> = [9, 9, 9, 9, 9]
+    e.upload_inline(1u32, 0u64, bytes.view_of())
+    let s = e.finish()
+    // header 16 + op header 8 + (buf, len, dst_offset) 16 + 5 bytes padded to 8
+    assert s.len() == 48
+    let ops = decode(s.view_of())?
+    let want: Vec<Op> = [Op.UploadInline { buf: 1u32, dst_offset: 0u64, bytes: [9, 9, 9, 9, 9, 0, 0, 0] }]
+    assert ops == want
+}
+
+test "decode rejects bad magic, length, reserved bits, payload size and unknown ops" {
+    let s = Encoder.new().finish()
+    let bad = s.clone()
+    bad.set(0, 0)?
+    let r1: Option<Vec<Op>> = try decode(bad.view_of())
+    assert r1.is_none()
+
+    let e = Encoder.new()
+    e.submit(1u32)
+    let t = e.finish()
+    let short = t.slice(0, t.len() - 4)
+    let r2: Option<Vec<Op>> = try decode(short.view_of())
+    assert r2.is_none()
+
+    let unk = t.clone()
+    unk.set(16, 99)?
+    let r3: Option<Vec<Op>> = try decode(unk.view_of())
+    assert r3.is_none()
+
+    let rsv = t.clone()
+    rsv.set(18, 1)?
+    let r4: Option<Vec<Op>> = try decode(rsv.view_of())
+    assert r4.is_none()
+
+    // Submit relabelled as Destroy keeps a valid 4-byte payload; relabelled as CreateBuffer it must fail.
+    let wrong = t.clone()
+    wrong.set(16, 1)?
+    let r5: Option<Vec<Op>> = try decode(wrong.view_of())
+    assert r5.is_none()
+}
+
+test "matmul kernels bake shapes and size the grid" {
+    let k0 = matmul_f32_kernel(1500, 768, 768, true, MATMUL_NAIVE)
+    assert k0.wgsl.contains("const M: u32 = 1500u;")
+    assert k0.x == 48u32 && k0.y == 94u32
+    let k1 = matmul_f32_kernel(7, 768, 3072, false, MATMUL_TILED)
+    assert !k1.wgsl.contains("binding(2)")
+    assert k1.x == 48u32 && k1.y == 1u32
+}

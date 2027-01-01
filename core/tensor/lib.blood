@@ -1,0 +1,7 @@
+/// Tensor descriptors and CPU reference ops: the test oracle and the no-WebGPU fallback (see specs/ops.md).
+namespace tr.tensor
+
+/// Package name, used by the scaffold smoke test until real code lands.
+pub fn package_name() -> str {
+    "tr.tensor"
+}

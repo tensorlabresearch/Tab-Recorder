@@ -23,6 +23,7 @@ export default [
         URL: "readonly",
         Blob: "readonly",
         Worker: "readonly",
+        WebAssembly: "readonly",
         MediaRecorder: "readonly",
         AudioContext: "readonly",
         OfflineAudioContext: "readonly",
@@ -54,6 +55,10 @@ export default [
         Request: "readonly",
         Response: "readonly",
         process: "readonly",
+        performance: "readonly",
+        GPUBufferUsage: "readonly",
+        GPUMapMode: "readonly",
+        GPUShaderStage: "readonly",
       },
     },
     rules: {
