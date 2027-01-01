@@ -55,6 +55,10 @@ export default [
         Request: "readonly",
         Response: "readonly",
         process: "readonly",
+        performance: "readonly",
+        GPUBufferUsage: "readonly",
+        GPUMapMode: "readonly",
+        GPUShaderStage: "readonly",
       },
     },
     rules: {

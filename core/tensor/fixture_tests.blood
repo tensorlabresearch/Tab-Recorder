@@ -67,3 +67,28 @@ test "golden fixture tensor matches its manifest sha256" {
         assert y.len() == 120
     }
 }
+
+test "matmul_f32 small" {
+    // x [2,3], w [2,3] (N=2), b [2]
+    let x: Vec<f32> = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32]
+    let w: Vec<f32> = [1.0f32, 0.0f32, -1.0f32, 0.5f32, 0.5f32, 0.5f32]
+    let b: Vec<f32> = [0.25f32, -1.0f32]
+    let y = matmul_f32(x.view_of(), w.view_of(), b.view_of(), 2, 3, 2)
+    let want: Vec<f32> = [-1.75f32, 2.0f32, -1.75f32, 6.5f32]
+    assert rel_max_err(y.view_of(), want.view_of()) < 0.000001
+}
+
+test "matmul_f32 matches the golden fixture" {
+    provide { std.sys.Host } {
+        let dir = std.os.env("TR_FIXTURES") catch {
+            NotFound { .. } => return
+        }
+        let fx = Fixture.parse(std.sys.Fs.read(std.path.join(dir, "ops/matmul_f32/whisper_ffn.trfx"))?)?
+        let x = fx.f32s("in.x")?
+        let w = fx.f32s("in.w")?
+        let b = fx.f32s("in.b")?
+        let want = fx.f32s("out.y")?
+        let y = matmul_f32(x.view_of(), w.view_of(), b.view_of(), 7, 768, 3072)
+        assert rel_max_err(y.view_of(), want.view_of()) <= 0.0001
+    }
+}

@@ -92,3 +92,12 @@ test "decode rejects bad magic, length, reserved bits, payload size and unknown 
     let r5: Option<Vec<Op>> = try decode(wrong.view_of())
     assert r5.is_none()
 }
+
+test "matmul kernels bake shapes and size the grid" {
+    let k0 = matmul_f32_kernel(1500, 768, 768, true, MATMUL_NAIVE)
+    assert k0.wgsl.contains("const M: u32 = 1500u;")
+    assert k0.x == 48u32 && k0.y == 94u32
+    let k1 = matmul_f32_kernel(7, 768, 3072, false, MATMUL_TILED)
+    assert !k1.wgsl.contains("binding(2)")
+    assert k1.x == 48u32 && k1.y == 1u32
+}

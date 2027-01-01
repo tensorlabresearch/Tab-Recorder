@@ -1,0 +1,234 @@
+/// Kernel harness module (specs/harness.md): the JS harness feeds fixture inputs in, asks for a
+/// case, executes the returned command stream on a real WebGPU device, and compares the GPU
+/// readback with the Blood CPU reference and the fixture. Dev-only; never shipped.
+namespace tr.harness
+
+pub const OK: i32 = 0i32
+pub const ERR_BAD_HANDLE: i32 = -1i32
+pub const ERR_BAD_ARG: i32 = -2i32
+pub const ERR_BUFFER_TOO_SMALL: i32 = -3i32
+pub const ERR_UNSUPPORTED: i32 = -6i32
+
+/// Readback tag for the op's primary output.
+pub const TAG_OUT: u32 = 1u32
+
+/// Harness state behind a `std.hot` handle.
+pub struct State {
+    pub inputs: Map<str, Vec<u8>>
+    pub outputs: Map<str, Vec<u8>>
+    pub cmds: Vec<u8>
+    pub fence: u32
+    pub error: str
+}
+
+pub fn package_name() -> str {
+    "tr.harness"
+}
+
+priv fn to_f32s(b: [u8]) -> Vec<f32> {
+    let n = b.len() / 4
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        out.push(std.f32.from_bits(std.bytes.load_u32_le(b, 4 * i)))
+    }
+    out
+}
+
+priv fn from_f32s(v: [f32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(v.len() * 4)
+    for x in v {
+        b.push_u32_le(std.f32.to_bits(x))
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn copy_out(src: [u8], mut out: [u8]) -> i32 {
+    if src.len() > out.len() {
+        return ERR_BUFFER_TOO_SMALL
+    }
+    for i in 0..src.len() {
+        out[i] = src[i]
+    }
+    src.len().to_i32()
+}
+
+priv fn next_fence(mut st: State) -> u32 {
+    st.fence += 1
+    st.fence
+}
+
+/// Case JSON fields shared by every op.
+pub struct Case {
+    pub op: str
+    pub m: u64
+    pub k: u64
+    pub n: u64
+    pub variant: u32
+    pub bias: bool
+    pub reps: u64
+}
+
+pub fn parse_case(json: [u8]) -> Case fails { std.json.Bad } {
+    let c = std.json.Cursor.new(json)
+    Case {
+        op: c.field("op")?.as_str()?,
+        m: c.field("m")?.as_u64()?,
+        k: c.field("k")?.as_u64()?,
+        n: c.field("n")?.as_u64()?,
+        variant: c.field("variant")?.as_u64()?.to_u32(),
+        bias: c.bool_or("bias", true)?,
+        reps: c.field("reps")?.as_u64()?,
+    }
+}
+
+/// Build the matmul command stream and CPU reference. Segments: [setup+uploads] [reps × dispatch]
+/// [readback]. The JS harness times the middle segment.
+pub fn run_matmul(mut st: State, c: Case) -> i32 {
+    let .Some(x) = st.inputs.get_view("in.x") else {
+        st.error = "missing input in.x"
+        return ERR_BAD_ARG
+    }
+    let .Some(w) = st.inputs.get_view("in.w") else {
+        st.error = "missing input in.w"
+        return ERR_BAD_ARG
+    }
+    let b: Vec<u8> = if c.bias { st.inputs.get_cloned("in.b") ?? [] } else { [] }
+    if x.len() != c.m * c.k * 4 || w.len() != c.n * c.k * 4 || (c.bias && b.len() != c.n * 4) {
+        st.error = "input sizes do not match m, k, n"
+        return ERR_BAD_ARG
+    }
+    let cpu = tr.tensor.matmul_f32(to_f32s(x.view_of()).view_of(), to_f32s(w.view_of()).view_of(), to_f32s(b.view_of()).view_of(), c.m, c.k, c.n)
+    st.outputs.insert("cpu.y", from_f32s(cpu.view_of()))
+
+    let kern = tr.gpu.matmul_f32_kernel(c.m, c.k, c.n, c.bias, c.variant)
+    let store = tr.gpu.USAGE_STORAGE | tr.gpu.USAGE_COPY_DST
+    let y_bytes = c.m * c.n * 4
+    let e = tr.gpu.Encoder.new()
+    e.create_buffer(1u32, store, x.len())
+    e.create_buffer(2u32, store, w.len())
+    e.create_buffer(4u32, store | tr.gpu.USAGE_COPY_SRC, y_bytes)
+    e.upload_inline(1u32, 0u64, x.view_of())
+    e.upload_inline(2u32, 0u64, w.view_of())
+    let entries: Vec<tr.gpu.Binding> = [
+        tr.gpu.Binding { binding: 0u32, buf: 1u32, offset: 0u64, size: 0u64 },
+        tr.gpu.Binding { binding: 1u32, buf: 2u32, offset: 0u64, size: 0u64 },
+        tr.gpu.Binding { binding: 3u32, buf: 4u32, offset: 0u64, size: 0u64 },
+    ]
+    if c.bias {
+        e.create_buffer(3u32, store, b.len())
+        e.upload_inline(3u32, 0u64, b.view_of())
+        entries.push(tr.gpu.Binding { binding: 2u32, buf: 3u32, offset: 0u64, size: 0u64 })
+    }
+    e.create_pipeline(10u32, kern.entry, kern.wgsl)
+    e.create_bind_group(11u32, 10u32, 0u32, entries.view_of())
+    e.submit(next_fence(mut st))
+    let groups: Vec<u32> = [11u32]
+    for _r in 0..c.reps {
+        e.dispatch(10u32, kern.x, kern.y, kern.z, groups.view_of())
+    }
+    e.submit(next_fence(mut st))
+    e.readback(4u32, TAG_OUT, 0u64, y_bytes)
+    e.submit(next_fence(mut st))
+    for id in [1u32, 2u32, 3u32, 4u32, 10u32, 11u32] {
+        if id != 3u32 || c.bias {
+            e.destroy(id)
+        }
+    }
+    e.submit(next_fence(mut st))
+    st.cmds = e.finish()
+    OK
+}
+
+@export("trh_new")
+pub fn trh_new() -> u64 {
+    let st = State { inputs: Map.new(), outputs: Map.new(), cmds: [], fence: 0u32, error: "" }
+    std.hot.try_box_new(move st).ok() ?? 0u64
+}
+
+@export("trh_free")
+pub fn trh_free(h: u64) -> i32 {
+    if std.hot.try_box_drop<State>(h) { OK } else { ERR_BAD_HANDLE }
+}
+
+@export("trh_input")
+pub fn trh_input(h: u64, name: [u8], data: [u8]) -> i32 {
+    let key = std.text.from_utf8_slice(name) ?? ""
+    let r = std.hot.try_with_box_mut<State, i32>(h) { mut st =>
+        st.inputs.insert(key.clone(), data.to_vec())
+        OK
+    }
+    r ?? ERR_BAD_HANDLE
+}
+
+@export("trh_run")
+pub fn trh_run(h: u64, case_json: [u8]) -> i32 {
+    let parsed: Option<Case> = try parse_case(case_json)
+    let r = std.hot.try_with_box_mut<State, i32>(h) { mut st =>
+        let .Some(c) = parsed else {
+            st.error = "bad case JSON"
+            return ERR_BAD_ARG
+        }
+        if c.op == "matmul_f32" {
+            run_matmul(mut st, c)
+        } else {
+            st.error = "unsupported op ${c.op}"
+            ERR_UNSUPPORTED
+        }
+    }
+    r ?? ERR_BAD_HANDLE
+}
+
+@export("trh_cmds_len")
+pub fn trh_cmds_len(h: u64) -> i32 {
+    let r = std.hot.try_with_box(h) { st: State => st.cmds.len().to_i32() }
+    r ?? ERR_BAD_HANDLE
+}
+
+@export("trh_cmds")
+pub fn trh_cmds(h: u64, mut out: [u8]) -> i32 {
+    let data = std.hot.try_with_box(h) { st: State => st.cmds.clone() }
+    let .Some(d) = data else {
+        return ERR_BAD_HANDLE
+    }
+    copy_out(d.view_of(), mut out)
+}
+
+@export("trh_output_len")
+pub fn trh_output_len(h: u64, name: [u8]) -> i32 {
+    let key = std.text.from_utf8_slice(name) ?? ""
+    let r = std.hot.try_with_box(h) { st: State =>
+        let .Some(v) = st.outputs.get_view(key) else {
+            return ERR_BAD_ARG
+        }
+        v.len().to_i32()
+    }
+    r ?? ERR_BAD_HANDLE
+}
+
+@export("trh_output")
+pub fn trh_output(h: u64, name: [u8], mut out: [u8]) -> i32 {
+    let key = std.text.from_utf8_slice(name) ?? ""
+    let data = std.hot.try_with_box(h) { st: State => st.outputs.get_cloned(key) }
+    let .Some(found) = data else {
+        return ERR_BAD_HANDLE
+    }
+    let .Some(d) = found else {
+        return ERR_BAD_ARG
+    }
+    copy_out(d.view_of(), mut out)
+}
+
+@export("trh_error_len")
+pub fn trh_error_len(h: u64) -> i32 {
+    let r = std.hot.try_with_box(h) { st: State => st.error.len().to_i32() }
+    r ?? ERR_BAD_HANDLE
+}
+
+@export("trh_error")
+pub fn trh_error(h: u64, mut out: [u8]) -> i32 {
+    let data = std.hot.try_with_box(h) { st: State => st.error.clone() }
+    let .Some(m) = data else {
+        return ERR_BAD_HANDLE
+    }
+    copy_out(std.bytes.of_str(m).view_of(), mut out)
+}

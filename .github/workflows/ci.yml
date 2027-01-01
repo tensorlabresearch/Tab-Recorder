@@ -79,6 +79,15 @@ jobs:
           blood build tr.abi --release --target wasm32-unknown-unknown --emit cdylib -o ../build/tr_core.wasm
       - name: Verify wasm (imports, exports, size)
         run: node core/scripts/wasm-check.mjs build/tr_core.wasm >> "$GITHUB_STEP_SUMMARY"
+      - name: Build kernel harness wasm
+        working-directory: core
+        run: blood build tr.harness --release --target wasm32-unknown-unknown --emit cdylib -o ../build/tr_harness.wasm
+      - name: Install JS deps and headless Chrome
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Kernel harness (headless Chrome, SwiftShader WebGPU)
+        run: node core/harness/js/run.mjs --backend chrome >> "$GITHUB_STEP_SUMMARY"
 
   e2e:
     runs-on: ubuntu-latest

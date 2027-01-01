@@ -1,0 +1,14 @@
+/// `tr.harness`: dev-only wasm module for the kernel harness (specs/harness.md). Never shipped.
+Package {
+    name: "tr.harness"
+    version: "0.1.0"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "tr.gpu" }
+        Dep { name: "tr.tensor" }
+    ]
+    ffi: Ffi {
+        symbols: ["trh_*"]
+    }
+}

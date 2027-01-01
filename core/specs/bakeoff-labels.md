@@ -21,16 +21,25 @@ repo**: no audio, transcripts, labels, file names or paths. Everything lives in
 
 ## Corpus (10 recordings, ≈66 min)
 
-| Id | Kind | Length | Why |
-|---|---|---:|---|
-| R01 | Zoom meeting | 5.0 min | Real call audio, the extension's main use |
-| R02 | Screen recording | 10 min | Tab-capture-like audio |
-| R03 | Stand-up comedy | 10 min | One speaker plus laughter: tests over-splitting |
-| R04 | Animated TV | 10 min | Many speakers, music, effects, character voices |
-| R05 | Documentary | 10 min | Interviews, narrator and re-enactment |
-| R06 | Drama | 10 min | Fast dialogue, quiet speech, score |
-| R07 | Documentary | 10 min | Archival audio plus interviews |
-| R08-R10 | Phone videos | ≈1 min each | Far-field, noisy, few speakers |
+| Id | Kind | Length | Speakers (silver) | Why |
+|---|---|---:|---:|---|
+| R01 | Screencast, one presenter | 5.0 min | 1 | Tab-capture audio; over-splitting check |
+| R02 | Sermon with congregation | 10 min | 2 | One dominant voice plus a brief crowd response |
+| R03 | Stand-up comedy | 10 min | 1 | One speaker plus laughter: over-splitting check |
+| R04 | Animated TV | 10 min | 15 | Many speakers, music, effects, character voices |
+| R05 | Documentary | 10 min | 22 | Interviews, narrator, re-enactment, mid-sentence cuts |
+| R06 | Drama | 10 min | 7 | Fast dialogue, quiet speech, score, overlaps |
+| R07 | Documentary | 10 min | 10 | Archival audio plus interviews; one person at two ages |
+| R08, R09 | Phone videos, no speech | ≈1 min each | 0 | False-alarm check only (DER undefined; report FA seconds) |
+| R10 | Phone video, group roll call | ≈1 min | ≈25 | Far-field, many short turns, group chorus |
+
+All ten labels were adjudicated on 2027-01-01 and are silver tier; `manifest.json` lives with
+them in the private cache. Known ambiguities, recorded in each `.notes.md`, are scored as they
+are labelled:
+
+- R07 merges one speaker across decades, though a system may fairly split them.
+- R10's count is ±3.
+- R06 211–245 s is low confidence.
 
 ## Method
 
