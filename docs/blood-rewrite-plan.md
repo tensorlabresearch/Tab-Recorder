@@ -20,6 +20,16 @@
 - **Speaker model:** replace WavLM. Bake-off between the two candidates below, both bundled.
 - **Recording:** keep MediaRecorder webm/Opus and WebCodecs decode (thin JS). No Opus port.
 - **MP3:** Blood encoder replaces lamejs; lamejs stays until the Blood one passes its gate.
+- **Fixtures and packs (D1, 2027-01-01):** no Git LFS. The repo holds only manifests
+  (`core/fixtures/manifest.json`: name, sha256, size, source). Files are fetched from a pinned
+  source (a Hugging Face revision or a GitHub release asset) into `~/.cache/tab-recorder/` and
+  verified by sha256 before use. The weight pack is built in CI by `tools/packer` from a pinned
+  Hugging Face revision, and its sha256 goes in the manifest.
+- **Bake-off recordings (D2, 2027-01-01):** 10 local recordings (≈66 min: a Zoom meeting, a
+  screen recording, stand-up, animated TV, drama, two documentaries, three phone clips). Labels
+  are agent-made silver references (see `core/specs/bakeoff-labels.md`), not human
+  hand-labels. The audio and labels stay in the local cache, out of this public repo, and are
+  complemented by the AMI/VoxConverse gold labels.
 
 ## Speaker model: candidates
 
@@ -165,8 +175,6 @@ assuming review keeps pace.
 
 ## Open questions
 
-- Which recordings to hand-label for the speaker bake-off (5-10, 10-30 min, mixed speaker counts)?
-- Fixture and pack storage: Git LFS, or fetch-by-sha256 from a pinned source at build/test time?
 - Chrome on Linux without WebGPU: how much to invest in the CPU fallback's speed?
 - Do Chrome Web Store updates ship diffs, or the whole package each release? Affects release
   cadence with a ~100-200 MB package.

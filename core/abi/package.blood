@@ -6,7 +6,7 @@ Package {
     test_caps: []
     ffi: Ffi {
         symbols: [
-            "tr_abi_version",
+            "tr_*",
         ]
     }
 }

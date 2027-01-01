@@ -7,3 +7,18 @@ test "package name is stable" {
 test "abi version is exported" {
     assert abi_version() == ABI_VERSION
 }
+
+test "engine handle lifecycle and last_error" {
+    let cfg = std.bytes.of_str("{\"device\":{\"kind\":\"cpu\"}}")
+    let h = engine_new(cfg.view_of())
+    assert h != 0u64
+    assert step(h, 10u32) == ERR_UNSUPPORTED
+    let buf: Vec<u8> = Vec.filled(64, 0u8)
+    let n = last_error(h, mut buf.items.slice_mut(0, 64))
+    assert n > 0i32
+    let small: Vec<u8> = Vec.filled(4, 0u8)
+    assert last_error(h, mut small.items.slice_mut(0, 4)) == ERR_BUFFER_TOO_SMALL
+    assert engine_free(h) == 0i32
+    assert engine_free(h) == ERR_BAD_HANDLE
+    assert step(h, 10u32) == ERR_BAD_HANDLE
+}

@@ -3,3 +3,70 @@ namespace tr.gpu
 test "package name is stable" {
     assert package_name() == "tr.gpu"
 }
+
+test "empty stream is just a header" {
+    let s = Encoder.new().finish()
+    assert s.len() == HEADER_BYTES
+    assert std.bytes.load_u32_le(s.view_of(), 0) == MAGIC
+    let ops = decode(s.view_of()) ?? []
+    assert ops.len() == 0
+}
+
+test "every op round-trips through decode with 4-byte alignment" {
+    let e = Encoder.new()
+    e.create_buffer(1u32, 0x88u32, 4096u64)
+    e.upload_pack(1u32, 0u32, 0u64, 8192u64, 4096u64)
+    let bytes: Vec<u8> = [1, 2, 3]
+    e.upload_inline(1u32, 16u64, bytes.view_of())
+    e.create_pipeline(2u32, "main", "@compute @workgroup_size(64) fn main() {}")
+    let entries: Vec<Binding> = [Binding { binding: 0u32, buf: 1u32, offset: 0u64, size: 0u64 }]
+    e.create_bind_group(3u32, 2u32, 0u32, entries.view_of())
+    let groups: Vec<u32> = [3u32]
+    e.dispatch(2u32, 16u32, 1u32, 1u32, groups.view_of())
+    e.copy_buffer(1u32, 4u32, 0u64, 0u64, 256u64)
+    e.readback(4u32, 7u32, 0u64, 256u64)
+    e.submit(1u32)
+    e.destroy(3u32)
+    assert e.op_count() == 10u32
+    let s = e.finish()
+    assert s.len() % 4 == 0
+    let ops = decode(s.view_of()) ?? []
+    assert ops.len() == 10
+    for i in 0..10 {
+        let .Some(op) = ops.get_cloned(i) else {
+            assert false
+            return
+        }
+        assert op.opcode.to_u64() == i + 1
+        assert op.payload_at % 4 == 0
+    }
+}
+
+test "upload_inline pads odd payloads" {
+    let e = Encoder.new()
+    let bytes: Vec<u8> = [9, 9, 9, 9, 9]
+    e.upload_inline(1u32, 0u64, bytes.view_of())
+    let s = e.finish()
+    // header 16 + op header 8 + (buf, len, dst_offset) 16 + 5 bytes padded to 8
+    assert s.len() == 48
+}
+
+test "decode rejects bad magic, length and unknown ops" {
+    let s = Encoder.new().finish()
+    let bad = s.clone()
+    bad.set(0, 0)?
+    let r1: Option<Vec<OpView>> = try decode(bad.view_of())
+    assert r1.is_none()
+
+    let e = Encoder.new()
+    e.submit(1u32)
+    let t = e.finish()
+    let short = t.slice(0, t.len() - 4)
+    let r2: Option<Vec<OpView>> = try decode(short.view_of())
+    assert r2.is_none()
+
+    let unk = t.clone()
+    unk.set(16, 99)?
+    let r3: Option<Vec<OpView>> = try decode(unk.view_of())
+    assert r3.is_none()
+}

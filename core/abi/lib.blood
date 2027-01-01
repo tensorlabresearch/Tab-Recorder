@@ -4,13 +4,135 @@ namespace tr.abi
 /// ABI version. Bump on any breaking change to an export's signature or semantics.
 pub const ABI_VERSION: u32 = 1u32
 
-/// Package name, used by the scaffold smoke test until real code lands.
+pub const ERR_BAD_HANDLE: i32 = -1i32
+pub const ERR_BAD_ARG: i32 = -2i32
+pub const ERR_BUFFER_TOO_SMALL: i32 = -3i32
+pub const ERR_STATE: i32 = -4i32
+pub const ERR_OOM: i32 = -5i32
+pub const ERR_UNSUPPORTED: i32 = -6i32
+pub const ERR_INTERNAL: i32 = -7i32
+
+pub const STEP_IDLE: i32 = 0i32
+pub const STEP_CMDS: i32 = 1i32
+pub const STEP_RESULTS: i32 = 2i32
+pub const STEP_YIELD: i32 = 3i32
+pub const STEP_DONE: i32 = 4i32
+
+/// Package name, used by the scaffold smoke test.
 pub fn package_name() -> str {
     "tr.abi"
+}
+
+/// Engine state, stored in a `std.hot` box behind the opaque handle the host holds.
+/// Wave 3/4 replace the stub fields with the real pack slots, jobs and GPU state.
+pub struct Engine {
+    pub config: str
+    pub last_error: str
+}
+
+/// Copy `src` into `out` under the needed-size protocol: returns the byte count or ERR_BUFFER_TOO_SMALL.
+pub fn copy_out(src: [u8], mut out: [u8]) -> i32 {
+    if src.len() > out.len() {
+        return ERR_BUFFER_TOO_SMALL
+    }
+    for i in 0..src.len() {
+        out[i] = src[i]
+    }
+    src.len().to_i32()
+}
+
+/// Record an error on the engine and return `code`, or ERR_BAD_HANDLE if `h` is not an engine.
+pub fn fail_with(h: u64, code: i32, msg: str) -> i32 {
+    let r = std.hot.try_with_box_mut<Engine, i32>(h) { mut e =>
+        e.last_error = msg.clone()
+        code
+    }
+    r ?? ERR_BAD_HANDLE
 }
 
 /// Returns the ABI version so the JS host can refuse a mismatched module.
 @export("tr_abi_version")
 pub fn abi_version() -> u32 {
     ABI_VERSION
+}
+
+@export("tr_engine_new")
+pub fn engine_new(config: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(config) ?? ""
+    let e = Engine { config: move text, last_error: "" }
+    let r = std.hot.try_box_new(move e)
+    r.ok() ?? 0u64
+}
+
+@export("tr_engine_free")
+pub fn engine_free(h: u64) -> i32 {
+    if std.hot.try_box_drop<Engine>(h) {
+        0i32
+    } else {
+        ERR_BAD_HANDLE
+    }
+}
+
+@export("tr_last_error")
+pub fn last_error(h: u64, mut out: [u8]) -> i32 {
+    let msg = std.hot.try_with_box(h) { e: Engine => e.last_error.clone() }
+    let .Some(m) = msg else {
+        return ERR_BAD_HANDLE
+    }
+    copy_out(std.bytes.of_str(m).view_of(), mut out)
+}
+
+@export("tr_pack_index")
+pub fn pack_index(h: u64, pack: u32, header: [u8]) -> i32 {
+    fail_with(h, ERR_UNSUPPORTED, "tr_pack_index: not implemented")
+}
+
+@export("tr_pack_data")
+pub fn pack_data(h: u64, pack: u32, offset: u64, bytes: [u8]) -> i32 {
+    fail_with(h, ERR_UNSUPPORTED, "tr_pack_data: not implemented")
+}
+
+@export("tr_job_start")
+pub fn job_start(h: u64, job: [u8]) -> i32 {
+    fail_with(h, ERR_UNSUPPORTED, "tr_job_start: not implemented")
+}
+
+@export("tr_feed_pcm")
+pub fn feed_pcm(h: u64, job: u32, pcm: [f32], last: u32) -> i32 {
+    fail_with(h, ERR_UNSUPPORTED, "tr_feed_pcm: not implemented")
+}
+
+@export("tr_step")
+pub fn step(h: u64, budget_ms: u32) -> i32 {
+    fail_with(h, ERR_UNSUPPORTED, "tr_step: not implemented")
+}
+
+@export("tr_cmds_len")
+pub fn cmds_len(h: u64) -> i32 {
+    fail_with(h, ERR_UNSUPPORTED, "tr_cmds_len: not implemented")
+}
+
+@export("tr_cmds")
+pub fn cmds(h: u64, mut out: [u8]) -> i32 {
+    fail_with(h, ERR_UNSUPPORTED, "tr_cmds: not implemented")
+}
+
+@export("tr_gpu_readback")
+pub fn gpu_readback(h: u64, tag: u32, bytes: [u8]) -> i32 {
+    fail_with(h, ERR_UNSUPPORTED, "tr_gpu_readback: not implemented")
+}
+
+@export("tr_gpu_done")
+pub fn gpu_done(h: u64, fence: u32) -> i32 {
+    fail_with(h, ERR_UNSUPPORTED, "tr_gpu_done: not implemented")
+}
+
+@export("tr_results_len")
+pub fn results_len(h: u64) -> i32 {
+    fail_with(h, ERR_UNSUPPORTED, "tr_results_len: not implemented")
+}
+
+@export("tr_results")
+pub fn results(h: u64, mut out: [u8]) -> i32 {
+    fail_with(h, ERR_UNSUPPORTED, "tr_results: not implemented")
 }
