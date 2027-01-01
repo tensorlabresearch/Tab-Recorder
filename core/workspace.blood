@@ -1,0 +1,4 @@
+Workspace {
+    members: ["abi", "pack", "tensor", "gpu", "dsp", "whisper", "diar", "codec", "app", "tools/packer"]
+    toolchain: "0.0.30"
+}

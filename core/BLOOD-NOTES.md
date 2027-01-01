@@ -1,0 +1,39 @@
+# Blood notes for agents
+
+Read this before writing Blood in `core/`. It holds what we learned the hard way; append to it
+(via your PR) when you hit something new. Keep entries short: the symptom, then the fix.
+
+## Setup
+
+- Toolchain: Blood `0.0.30`, pinned in `core/workspace.blood`. Install:
+  `curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.30/tools/install/install.sh -o /tmp/blood-install.sh && sh /tmp/blood-install.sh --version 0.0.30`,
+  then `export PATH="$HOME/.blood/bin:$PATH"`.
+- Language reference: the agent skill installed with the toolchain at
+  `~/.blood/toolchains/v0.0.30/share/skill/SKILL.md`. Read it once. Do not dump `references/*.md`
+  or `blood guide <topic>` upfront; grep the section you need.
+- wasm builds need `wasm-ld`. On Ubuntu it is versioned: `export BLOOD_WASM_LD=/usr/bin/wasm-ld-18`.
+- Run everything from `core/`: `blood check`, `blood test [pkg]`, `blood lint`.
+- Build the module: `blood build tr.abi --release --target wasm32-unknown-unknown --emit cdylib -o ../build/tr_core.wasm`,
+  then `node scripts/wasm-check.mjs ../build/tr_core.wasm` (must report 0 imports).
+
+## Workspace rules
+
+- Each package's `namespace` equals its `name` in `package.blood` (`tr.tensor` → `namespace tr.tensor`).
+- Every library package keeps `caps: []`. Only `tools/packer` (native CLI) has host caps.
+- Tests go in a sibling `*_tests.blood` file with the same `namespace`.
+- Only `tr.abi` has `@export`s. Every exported symbol must also be listed in
+  `abi/package.blood` under `ffi: Ffi { symbols: [...] }`.
+- Before writing any helper: `blood pkg search <kw>` and `blood map --sig 'std.*<kw>*'`.
+
+## Syntax pitfalls seen so far
+
+| Symptom | Fix |
+|---|---|
+| `syntax_error: unsupported item` on `pub let X: u32 = 1` | Module constants are `pub const X: u32 = 1u32` |
+| `blood test` exits 2 | No tests matched the target; check the package name or `-k` filter |
+
+## Runtime facts
+
+- wasm32 is single-threaded (`Tasks.width() == 1`). Don't design around parallel CPU tasks in the browser.
+- SIMD128 is on by default for wasm32.
+- Native `cdylib`/wasm exports return 0 on trap; after a trap the instance must be discarded.

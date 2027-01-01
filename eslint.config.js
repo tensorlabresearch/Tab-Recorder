@@ -23,6 +23,7 @@ export default [
         URL: "readonly",
         Blob: "readonly",
         Worker: "readonly",
+        WebAssembly: "readonly",
         MediaRecorder: "readonly",
         AudioContext: "readonly",
         OfflineAudioContext: "readonly",

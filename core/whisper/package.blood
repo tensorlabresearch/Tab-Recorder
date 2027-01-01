@@ -1,0 +1,5 @@
+Package {
+    name: "tr.whisper"
+    version: "0.1.0"
+    caps: []
+}

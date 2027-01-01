@@ -1,0 +1,16 @@
+/// The only exported surface of the Tab Recorder core: the zero-import wasm32 ABI (see specs/abi.md).
+namespace tr.abi
+
+/// ABI version. Bump on any breaking change to an export's signature or semantics.
+pub const ABI_VERSION: u32 = 1u32
+
+/// Package name, used by the scaffold smoke test until real code lands.
+pub fn package_name() -> str {
+    "tr.abi"
+}
+
+/// Returns the ABI version so the JS host can refuse a mismatched module.
+@export("tr_abi_version")
+pub fn abi_version() -> u32 {
+    ABI_VERSION
+}

@@ -1,0 +1,7 @@
+/// Ports of the extension's JS logic: filters, transcript parsing, session merge, chunking, health, summary file, job queue.
+namespace tr.app
+
+/// Package name, used by the scaffold smoke test until real code lands.
+pub fn package_name() -> str {
+    "tr.app"
+}

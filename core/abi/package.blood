@@ -1,0 +1,12 @@
+/// `tr.abi`: the only exported surface of the Tab Recorder core (zero-import wasm32, `caps: []`).
+Package {
+    name: "tr.abi"
+    version: "0.1.0"
+    caps: []
+    test_caps: []
+    ffi: Ffi {
+        symbols: [
+            "tr_abi_version",
+        ]
+    }
+}

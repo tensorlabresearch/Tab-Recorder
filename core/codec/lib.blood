@@ -1,0 +1,7 @@
+/// Audio codecs: MP3 encoder.
+namespace tr.codec
+
+/// Package name, used by the scaffold smoke test until real code lands.
+pub fn package_name() -> str {
+    "tr.codec"
+}

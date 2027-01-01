@@ -1,0 +1,7 @@
+/// Weight pack format: header, tensor table, quant block layouts, embedded tokenizer and mel filters (see specs/pack.md).
+namespace tr.pack
+
+/// Package name, used by the scaffold smoke test until real code lands.
+pub fn package_name() -> str {
+    "tr.pack"
+}

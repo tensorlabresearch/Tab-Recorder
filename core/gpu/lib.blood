@@ -1,0 +1,7 @@
+/// WGSL generators per op and the GPU command-stream encoder (see specs/command-stream.md).
+namespace tr.gpu
+
+/// Package name, used by the scaffold smoke test until real code lands.
+pub fn package_name() -> str {
+    "tr.gpu"
+}

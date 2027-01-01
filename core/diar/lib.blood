@@ -1,0 +1,7 @@
+/// Speaker diarisation: pyannote Community-1 pipeline and Nemotron 3 Sortformer pipeline (bake-off).
+namespace tr.diar
+
+/// Package name, used by the scaffold smoke test until real code lands.
+pub fn package_name() -> str {
+    "tr.diar"
+}

@@ -40,6 +40,39 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=moderate --omit=dev || true
 
+  core:
+    name: Blood core
+    runs-on: ubuntu-24.04
+    env:
+      BLOOD_VERSION: 0.0.30
+      BLOOD_WASM_LD: /usr/bin/wasm-ld-18
+      BLOOD_CC: /usr/bin/clang-18
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install clang and wasm-ld
+        run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o "$RUNNER_TEMP/blood-install.sh"
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check, test, lint
+        working-directory: core
+        run: |
+          blood check
+          blood test
+          blood lint
+      - name: Build zero-import wasm core
+        working-directory: core
+        run: |
+          mkdir -p ../build
+          blood build tr.abi --release --target wasm32-unknown-unknown --emit cdylib -o ../build/tr_core.wasm
+      - name: Verify wasm (imports, exports, size)
+        run: node core/scripts/wasm-check.mjs build/tr_core.wasm >> "$GITHUB_STEP_SUMMARY"
+
   e2e:
     runs-on: ubuntu-latest
     needs: [lint, test]

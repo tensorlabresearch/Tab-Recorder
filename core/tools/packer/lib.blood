@@ -1,0 +1,7 @@
+/// Native CLI: pinned Hugging Face checkpoint + sha256 -> quantised, GPU-laid-out weight pack.
+namespace tr.packer
+
+/// Package name, used by the scaffold smoke test until real code lands.
+pub fn package_name() -> str {
+    "tr.packer"
+}

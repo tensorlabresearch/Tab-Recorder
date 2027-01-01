@@ -1,0 +1,5 @@
+namespace tr.codec
+
+test "package name is stable" {
+    assert package_name() == "tr.codec"
+}
