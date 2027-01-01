@@ -14,7 +14,7 @@ const failures = [];
 if (imports.length) failures.push(`expected 0 imports, got ${imports.length}: ${imports.map((i) => `${i.module}.${i.name}`).join(", ")}`);
 const REQUIRED = [
   "memory", "blood_alloc", "blood_free", "tr_abi_version", "tr_engine_new", "tr_engine_free",
-  "tr_last_error", "tr_pack_index", "tr_pack_data", "tr_job_start", "tr_feed_pcm", "tr_step",
+  "tr_last_error_len", "tr_last_error", "tr_gpu_error", "tr_pack_index", "tr_pack_data", "tr_job_start", "tr_feed_pcm", "tr_step",
   "tr_cmds_len", "tr_cmds", "tr_gpu_readback", "tr_gpu_done", "tr_results_len", "tr_results",
 ];
 for (const name of REQUIRED) {
@@ -37,12 +37,15 @@ if (!failures.length) {
   const cp = put(cfg);
   const h = e.tr_engine_new(cp, cfg.length);
   e.blood_free(cp, cfg.length);
+  // Handles are opaque u64s and may be negative as BigInt: only 0n means failure.
   if (typeof h !== "bigint" || h === 0n) failures.push(`tr_engine_new returned ${h}`);
   else {
     const ERR_UNSUPPORTED = -6, ERR_BAD_HANDLE = -1, ERR_BUFFER_TOO_SMALL = -3;
     if (e.tr_step(h, 10) !== ERR_UNSUPPORTED) failures.push("tr_step stub should return ERR_UNSUPPORTED");
     const op = e.blood_alloc(256, 16) >>> 0;
+    const need = e.tr_last_error_len(h);
     const n = e.tr_last_error(h, op, 256);
+    if (need !== n) failures.push(`tr_last_error_len ${need} != ${n}`);
     const msg = n > 0 ? new TextDecoder().decode(new Uint8Array(e.memory.buffer, op, n)) : "";
     if (!msg.startsWith("tr_step")) failures.push(`tr_last_error gave ${n} "${msg}"`);
     if (e.tr_last_error(h, op, 2) !== ERR_BUFFER_TOO_SMALL) failures.push("needed-size protocol broken");

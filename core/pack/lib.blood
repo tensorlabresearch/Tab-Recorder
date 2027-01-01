@@ -45,6 +45,7 @@ pub enum PackError {
     BadSection
     BadTensor
     BadUtf8
+    Unsorted
 }
 
 /// One section table entry.
@@ -95,6 +96,9 @@ pub fn parse_index(index: [u8]) -> Index fails { PackError } {
     if std.bytes.load_u32_le(index, 4) != VERSION {
         fail .BadVersion
     }
+    if std.bytes.load_u32_le(index, 8).to_u64() != HEADER_BYTES {
+        fail .BadMagic
+    }
     let n_sections = std.bytes.load_u32_le(index, 12).to_u64()
     let index_bytes = std.bytes.load_u64_le(index, 16)
     let data_offset = std.bytes.load_u64_le(index, 24)
@@ -108,6 +112,8 @@ pub fn parse_index(index: [u8]) -> Index fails { PackError } {
     }
     let sections: Vec<Section> = []
     let tensors: Vec<TensorInfo> = []
+    let n_meta: u64 = 0
+    let n_tensor_sections: u64 = 0
     for i in 0..n_sections {
         let at = HEADER_BYTES + i * SECTION_BYTES
         let s = Section {
@@ -120,11 +126,17 @@ pub fn parse_index(index: [u8]) -> Index fails { PackError } {
             fail .BadSection
         }
         if s.kind == SECTION_TENSORS {
+            n_tensor_sections += 1
             parse_tensors(index, s, data_offset, data_bytes, mut tensors)?
-        } else if s.kind != SECTION_META && s.kind != SECTION_BLOB {
+        } else if s.kind == SECTION_META {
+            n_meta += 1
+        } else if s.kind != SECTION_BLOB {
             fail .BadSection
         }
         sections.push(s)
+    }
+    if n_meta != 1 || n_tensor_sections != 1 {
+        fail .BadSection
     }
     Index {
         model_kind: model_kind,
@@ -137,11 +149,11 @@ pub fn parse_index(index: [u8]) -> Index fails { PackError } {
 }
 
 priv fn parse_tensors(index: [u8], s: Section, data_offset: u64, data_bytes: u64, mut out: Vec<TensorInfo>) fails { PackError } {
-    if s.bytes < 4 {
+    if s.bytes < 8 {
         fail .BadTensor
     }
     let count = std.bytes.load_u32_le(index, s.offset).to_u64()
-    let records = s.offset + 4
+    let records = s.offset + 8
     let pool = records + count * TENSOR_RECORD_BYTES
     let end = s.offset + s.bytes
     if pool > end {
@@ -174,13 +186,75 @@ priv fn parse_tensors(index: [u8], s: Section, data_offset: u64, data_bytes: u64
             scales_bytes: std.bytes.load_u64_le(index, at + 72),
             layout: std.bytes.load_u32_le(index, at + 80),
         }
-        if !extent_ok(t.data_offset, t.data_bytes, data_offset, data_end) {
-            fail .BadTensor
-        }
-        if t.scales_bytes > 0 && !extent_ok(t.scales_offset, t.scales_bytes, data_offset, data_end) {
-            fail .BadTensor
+        check_tensor(t, data_offset, data_end)?
+        if out.len() > 0 {
+            let .Some(prev) = out.get_view(out.len() - 1) else {
+                fail .BadTensor
+            }
+            if !(prev.name < t.name) {
+                fail .Unsorted
+            }
         }
         out.push(move t)
+    }
+}
+
+/// Byte size implied by shape and dtype, before the round-up to 4. 0 for unknown dtypes.
+pub fn logical_bytes(dtype: u32, shape: [u64]) -> u64 {
+    let n: u64 = 1
+    for d in shape {
+        n = n * d
+    }
+    if dtype == DTYPE_F32 || dtype == DTYPE_I32 {
+        return n * 4
+    }
+    if dtype == DTYPE_F16 {
+        return n * 2
+    }
+    if dtype == DTYPE_Q8B32 {
+        return n
+    }
+    if dtype == DTYPE_Q4B32 {
+        return n / 2
+    }
+    0
+}
+
+/// `n` rounded up to a multiple of 4.
+pub fn pad4(n: u64) -> u64 {
+    (n + 3) / 4 * 4
+}
+
+priv fn is_quant(dtype: u32) -> bool {
+    dtype == DTYPE_Q8B32 || dtype == DTYPE_Q4B32
+}
+
+priv fn check_tensor(t: TensorInfo, lo: u64, hi: u64) fails { PackError } {
+    let known = t.dtype == DTYPE_F32 || t.dtype == DTYPE_F16 || t.dtype == DTYPE_I32 || is_quant(t.dtype)
+    if !known || t.layout > LAYOUT_CONV2D_OIHW_BNFOLD {
+        fail .BadTensor
+    }
+    if t.data_bytes != pad4(logical_bytes(t.dtype, t.shape.view_of())) {
+        fail .BadTensor
+    }
+    if !extent_ok(t.data_offset, t.data_bytes, lo, hi) {
+        fail .BadTensor
+    }
+    if is_quant(t.dtype) {
+        let .Some(n) = t.shape.get_cloned(0) else {
+            fail .BadTensor
+        }
+        let .Some(k) = t.shape.get_cloned(1) else {
+            fail .BadTensor
+        }
+        if t.rank != 2u32 || t.layout != LAYOUT_LINEAR_NK || k % 32 != 0 {
+            fail .BadTensor
+        }
+        if t.scales_bytes != pad4(n * (k / 32) * 2) || !extent_ok(t.scales_offset, t.scales_bytes, lo, hi) {
+            fail .BadTensor
+        }
+    } else if t.scales_bytes != 0 || t.scales_offset != 0 {
+        fail .BadTensor
     }
 }
 

@@ -16,7 +16,7 @@ pub const STEP_IDLE: i32 = 0i32
 pub const STEP_CMDS: i32 = 1i32
 pub const STEP_RESULTS: i32 = 2i32
 pub const STEP_YIELD: i32 = 3i32
-pub const STEP_DONE: i32 = 4i32
+pub const STEP_WAIT_GPU: i32 = 4i32
 
 /// Package name, used by the scaffold smoke test.
 pub fn package_name() -> str {
@@ -56,12 +56,23 @@ pub fn abi_version() -> u32 {
     ABI_VERSION
 }
 
+/// Returns 0 only when the engine can't be allocated. Config errors are kept in the engine (abi.md).
 @export("tr_engine_new")
 pub fn engine_new(config: [u8]) -> u64 {
-    let text = std.text.from_utf8_slice(config) ?? ""
-    let e = Engine { config: move text, last_error: "" }
+    let text: Option<str> = try std.text.from_utf8_slice(config)
+    let err = if text.is_some() { "" } else { "tr_engine_new: config is not UTF-8" }
+    let e = Engine { config: text ?? "", last_error: err }
     let r = std.hot.try_box_new(move e)
     r.ok() ?? 0u64
+}
+
+@export("tr_last_error_len")
+pub fn last_error_len(h: u64) -> i32 {
+    let n = std.hot.try_with_box(h) { e: Engine => e.last_error.len() }
+    let .Some(len) = n else {
+        return ERR_BAD_HANDLE
+    }
+    len.to_i32()
 }
 
 @export("tr_engine_free")
@@ -125,6 +136,12 @@ pub fn gpu_readback(h: u64, tag: u32, bytes: [u8]) -> i32 {
 @export("tr_gpu_done")
 pub fn gpu_done(h: u64, fence: u32) -> i32 {
     fail_with(h, ERR_UNSUPPORTED, "tr_gpu_done: not implemented")
+}
+
+@export("tr_gpu_error")
+pub fn gpu_error(h: u64, code: u32, msg: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(msg) ?? "(invalid UTF-8)"
+    fail_with(h, ERR_INTERNAL, "GPU error $code: $text")
 }
 
 @export("tr_results_len")

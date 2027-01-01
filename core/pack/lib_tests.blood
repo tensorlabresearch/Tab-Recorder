@@ -22,16 +22,17 @@ fn sample_index() -> Vec<u8> {
     // sections at 64: META @ 256, BLOB @ 512, TENSORS @ 1024
     put_section(mut b, 0, SECTION_META, 0u32, 256u64, meta.len())
     put_section(mut b, 1, SECTION_BLOB, BLOB_MEL_FILTERS, 512u64, 8u64)
-    let tensors_len = 4 + 2 * TENSOR_RECORD_BYTES + names.len()
+    let tensors_len = 8 + 2 * TENSOR_RECORD_BYTES + names.len()
     put_section(mut b, 2, SECTION_TENSORS, 0u32, 1024u64, tensors_len)
     b.copy_from_str(256, meta, 0, meta.len())
     for i in 0..8 {
         b.set(512 + i, (i + 1).to_u8())
     }
     b.put_u32_le(1024, 2u32)
-    put_tensor(mut b, 0, 0u32, 8u32, DTYPE_F32, 768u64, DATA_ALIGN, 3072u64)
-    put_tensor(mut b, 1, 8u32, 6u32, DTYPE_Q8B32, 64u64, DATA_ALIGN + 3072 + 256 - (3072 % 256), 64u64)
-    let pool = 1024 + 4 + 2 * TENSOR_RECORD_BYTES
+    // a.weight: F32 [768] at data start; b.bias: Q8B32 [2, 32] LINEAR_NK with 4 bytes of scales
+    put_tensor(mut b, 0, 0u32, 8u32, DTYPE_F32, 768u64, 1u64, LAYOUT_ROW_MAJOR, DATA_ALIGN, 3072u64, 0u64, 0u64)
+    put_tensor(mut b, 1, 8u32, 6u32, DTYPE_Q8B32, 2u64, 32u64, LAYOUT_LINEAR_NK, DATA_ALIGN + 3072, 64u64, DATA_ALIGN + 3328, 4u64)
+    let pool = 1024 + 8 + 2 * TENSOR_RECORD_BYTES
     b.copy_from_str(pool, names, 0, names.len())
     std.bytes.Bytes.into_vec(move b)
 }
@@ -44,16 +45,21 @@ fn put_section(mut b: std.bytes.Bytes, i: u64, kind: u32, name_id: u32, offset: 
     b.put_u64_le(at + 16, bytes)
 }
 
-fn put_tensor(mut b: std.bytes.Bytes, i: u64, name_off: u32, name_len: u32, dtype: u32, dim: u64, off: u64, len: u64) {
-    let at = 1024 + 4 + i * TENSOR_RECORD_BYTES
+fn put_tensor(mut b: std.bytes.Bytes, i: u64, name_off: u32, name_len: u32, dtype: u32, d0: u64, d1: u64, layout: u32, off: u64, len: u64, soff: u64, slen: u64) {
+    let at = 1024 + 8 + i * TENSOR_RECORD_BYTES
     b.put_u32_le(at, name_off)
     b.put_u32_le(at + 4, name_len)
     b.put_u32_le(at + 8, dtype)
-    b.put_u32_le(at + 12, 1u32)
-    b.put_u64_le(at + 16, dim)
+    b.put_u32_le(at + 12, if d1 == 1 { 1u32 } else { 2u32 })
+    b.put_u64_le(at + 16, d0)
+    b.put_u64_le(at + 24, d1)
+    b.put_u64_le(at + 32, 1u64)
+    b.put_u64_le(at + 40, 1u64)
     b.put_u64_le(at + 48, off)
     b.put_u64_le(at + 56, len)
-    b.put_u32_le(at + 80, LAYOUT_ROW_MAJOR)
+    b.put_u64_le(at + 64, soff)
+    b.put_u64_le(at + 72, slen)
+    b.put_u32_le(at + 80, layout)
 }
 
 test "parses a minimal index" {
@@ -90,9 +96,21 @@ test "rejects bad magic, truncation and misaligned extents" {
     let r2: Option<Index> = try parse_index(short.view_of())
     assert r2.is_none()
 
+    let unsorted = raw.clone()
+    // rename "b.bias" to "a.bias" so it sorts before "a.weight"
+    unsorted.set(1024 + 8 + 2 * TENSOR_RECORD_BYTES + 8, 97)?
+    let r4: Option<Index> = try parse_index(unsorted.view_of())
+    assert r4.is_none()
+
+    let noscale = raw.clone()
+    // quantised tensor with scales_bytes = 0
+    noscale.set(1024 + 8 + TENSOR_RECORD_BYTES + 72, 0)?
+    let r5: Option<Index> = try parse_index(noscale.view_of())
+    assert r5.is_none()
+
     let mis = raw.clone()
     // first tensor's data_offset += 4 breaks 256-byte alignment
-    mis.set(1024 + 4 + 48, 4)?
+    mis.set(1024 + 8 + 48, 4)?
     let r3: Option<Index> = try parse_index(mis.view_of())
     assert r3.is_none()
 }

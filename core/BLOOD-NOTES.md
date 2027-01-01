@@ -42,8 +42,12 @@ Read this before writing Blood in `core/`. It holds what we learned the hard way
 
 - wasm32 is single-threaded (`Tasks.width() == 1`). Don't design around parallel CPU tasks in the browser.
 - SIMD128 is on by default for wasm32.
-- Native `cdylib`/wasm exports return 0 on trap; after a trap the instance must be discarded.
+- On **wasm**, a trap throws `WebAssembly.RuntimeError` and poisons the instance: every later call
+  throws too, including `blood_alloc`. Native `cdylib`/`staticlib` exports instead return 0 and set
+  `blood_last_trap_code()`. The JS host wraps every call in try/catch and discards the instance.
 - `blood_alloc(n, align)` / `blood_free(p, n)` are exported automatically once an `@export` takes a slice.
-  `u64` params and returns are `BigInt` in JS. `[T]` params are two args: `(ptr, len)`.
+  `u64` params and returns are `BigInt` in JS; passing a Number throws `TypeError`, and handles can
+  be negative BigInts, so test with `!== 0n`. `[T]` params are two args: `(ptr, len)`, where `len`
+  counts elements.
 - `tr.abi` keeps engine state in `std.hot.try_box_new` behind a `u64` handle (no mutable globals);
   `core/scripts/wasm-check.mjs` exercises that from JS.

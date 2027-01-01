@@ -1,0 +1,69 @@
+namespace tr.tensor
+
+/// One-tensor TRFX file: F32 "x" = [1.0, -2.5, 3.0], shape [3].
+fn tiny_trfx() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(FIXTURE_MAGIC)
+    b.push_u32_le(FIXTURE_VERSION)
+    b.push_u32_le(1u32)
+    b.push_u32_le(0u32)
+    b.push_u32_le(1u32)
+    b.push_u32_le(FX_F32)
+    b.push_u32_le(1u32)
+    b.push_u32_le(0u32)
+    b.push_u64_le(3u64)
+    b.push_u64_le(1u64)
+    b.push_u64_le(1u64)
+    b.push_u64_le(1u64)
+    b.push_u64_le(12u64)
+    b.push_str("x")
+    loop (i: u64 = 0) {
+        if b.len() % 8 == 0 {
+            break
+        }
+        b.push_byte(0)
+        continue(i + 1)
+    }
+    b.push_u32_le(std.f32.to_bits(1.0f32))
+    b.push_u32_le(std.f32.to_bits(-2.5f32))
+    b.push_u32_le(std.f32.to_bits(3.0f32))
+    b.push_u32_le(0u32)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "parses an in-memory fixture" {
+    let fx = Fixture.parse(tiny_trfx())?
+    assert fx.tensors.len() == 1
+    let x = fx.f32s("x")?
+    assert x.len() == 3
+    let want: Vec<f32> = [1.0f32, -2.5f32, 3.0f32]
+    assert rel_max_err(x.view_of(), want.view_of()) == 0.0
+    let r: Option<Vec<i32>> = try fx.i32s("x")
+    assert r.is_none()
+    assert fx.sha256("x")?.len() == 64
+}
+
+test "rejects a truncated fixture" {
+    let raw = tiny_trfx()
+    let short = raw.slice(0, raw.len() - 8)
+    let r: Option<Fixture> = try Fixture.parse(move short)
+    assert r.is_none()
+}
+
+/// Loads a real fixture from $TR_FIXTURES (core/scripts/fetch-fixtures.mjs fills it) and checks the
+/// tensor sha256 against manifest.json. Skipped when TR_FIXTURES is unset (tracked: CI sets it once
+/// fixtures are published).
+test "golden fixture tensor matches its manifest sha256" {
+    provide { std.sys.Host } {
+        let dir = std.os.env("TR_FIXTURES") catch {
+            NotFound { .. } => return
+        }
+        let manifest = std.sys.Fs.read(std.path.join(dir, "manifest.json"))?
+        let rel = "ops/matmul_f32/small.trfx"
+        let want = std.json.Cursor.new(manifest.view_of()).field("files")?.field(rel)?.field("tensors")?.field("out.y")?.field("sha256")?.as_str()?
+        let fx = Fixture.parse(std.sys.Fs.read(std.path.join(dir, rel))?)?
+        assert fx.sha256("out.y")? == want
+        let y = fx.f32s("out.y")?
+        assert y.len() == 120
+    }
+}

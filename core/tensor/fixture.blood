@@ -1,0 +1,155 @@
+/// Reader for TRFX golden fixtures (specs/fixtures.md). Pure: callers load the bytes.
+namespace tr.tensor
+
+/// "TRFX" read as a little-endian u32.
+pub const FIXTURE_MAGIC: u32 = 0x58465254u32
+pub const FIXTURE_VERSION: u32 = 1u32
+pub const FIXTURE_RECORD_BYTES: u64 = 56u64
+
+pub const FX_F32: u32 = 1u32
+pub const FX_F16: u32 = 2u32
+pub const FX_I32: u32 = 3u32
+pub const FX_U8: u32 = 4u32
+
+/// Why a fixture file was rejected.
+@derive(Copy)
+pub enum FixtureError {
+    Truncated
+    BadMagic
+    BadRecord
+    WrongDtype
+}
+
+/// One tensor in a fixture file. `data_at`/`data_len` index into `Fixture.bytes`.
+pub struct FixtureTensor {
+    pub name: str
+    pub dtype: u32
+    pub shape: Vec<u64>
+    pub data_at: u64
+    pub data_len: u64
+}
+
+/// A parsed fixture file, keeping its bytes.
+pub struct Fixture {
+    pub tensors: Vec<FixtureTensor>
+    priv bytes: Vec<u8>
+}
+
+priv fn align8(n: u64) -> u64 {
+    (n + 7) / 8 * 8
+}
+
+/// Parse a TRFX file.
+pub fn Fixture.parse(move bytes: Vec<u8>) -> Fixture fails { FixtureError } {
+    let b = bytes.view_of()
+    if b.len() < 16 {
+        fail .Truncated
+    }
+    if std.bytes.load_u32_le(b, 0) != FIXTURE_MAGIC || std.bytes.load_u32_le(b, 4) != FIXTURE_VERSION {
+        fail .BadMagic
+    }
+    let count = std.bytes.load_u32_le(b, 8).to_u64()
+    let tensors: Vec<FixtureTensor> = []
+    let at: u64 = 16
+    for _i in 0..count {
+        if at + FIXTURE_RECORD_BYTES > b.len() {
+            fail .Truncated
+        }
+        let name_len = std.bytes.load_u32_le(b, at).to_u64()
+        let dtype = std.bytes.load_u32_le(b, at + 4)
+        let rank = std.bytes.load_u32_le(b, at + 8).to_u64()
+        let nbytes = std.bytes.load_u64_le(b, at + 48)
+        if rank == 0 || rank > 4 || dtype == 0u32 || dtype > FX_U8 {
+            fail .BadRecord
+        }
+        let shape: Vec<u64> = []
+        for d in 0..rank {
+            shape.push(std.bytes.load_u64_le(b, at + 16 + 8 * d))
+        }
+        let name_at = at + FIXTURE_RECORD_BYTES
+        let data_at = align8(name_at + name_len)
+        if data_at + nbytes > b.len() {
+            fail .Truncated
+        }
+        let name = std.text.from_utf8_slice(b[name_at..name_at + name_len]) catch {
+            std.Malformed { .. } => fail .BadRecord
+        }
+        tensors.push(FixtureTensor { name: move name, dtype: dtype, shape: move shape, data_at: data_at, data_len: nbytes })
+        at = align8(data_at + nbytes)
+    }
+    Fixture { tensors: move tensors, bytes: move bytes }
+}
+
+/// Find a tensor by name.
+pub fn Fixture.find(fx: Fixture, name: str) -> view FixtureTensor fails { NotFound } {
+    for t in fx.tensors {
+        if t.name == name {
+            return t
+        }
+    }
+    fail NotFound {}
+}
+
+/// Raw little-endian bytes of a tensor.
+pub fn Fixture.raw(fx: Fixture, name: str) -> [u8] fails { NotFound } {
+    let t = fx.find(name)?
+    fx.bytes[t.data_at..t.data_at + t.data_len]
+}
+
+/// Decode an F32 tensor.
+pub fn Fixture.f32s(fx: Fixture, name: str) -> Vec<f32> fails { NotFound, FixtureError } {
+    let t = fx.find(name)?
+    if t.dtype != FX_F32 {
+        fail .WrongDtype
+    }
+    let n = t.data_len / 4
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let b = fx.bytes.view_of()
+    for i in 0..n {
+        out.push(std.f32.from_bits(std.bytes.load_u32_le(b, t.data_at + 4 * i)))
+    }
+    out
+}
+
+/// Decode an I32 tensor.
+pub fn Fixture.i32s(fx: Fixture, name: str) -> Vec<i32> fails { NotFound, FixtureError } {
+    let t = fx.find(name)?
+    if t.dtype != FX_I32 {
+        fail .WrongDtype
+    }
+    let n = t.data_len / 4
+    let out: Vec<i32> = Vec.with_capacity(n)
+    let b = fx.bytes.view_of()
+    for i in 0..n {
+        out.push(std.bytes.load_i32_le(b, t.data_at + 4 * i))
+    }
+    out
+}
+
+/// Lowercase hex SHA-256 of a tensor's raw bytes (matches manifest.json `files.*.tensors.*.sha256`).
+pub fn Fixture.sha256(fx: Fixture, name: str) -> str fails { NotFound } {
+    let raw = fx.raw(name)?
+    let h = std.crypto.Sha256.new()
+    h.update(raw)
+    let d = h.finish()
+    std.enc.hex_str(d[0..32])
+}
+
+/// Tolerance check from ops.md: max |a - b| / max(max |b|, 1e-6).
+pub fn rel_max_err(a: [f32], b: [f32]) -> f64 {
+    let num: f64 = 0.0
+    let den: f64 = 0.000001
+    for i in 0..b.len() {
+        let d = a[i].to_f64() - b[i].to_f64()
+        let ad = if d < 0.0 { 0.0 - d } else { d }
+        let bv = b[i].to_f64()
+        let ab = if bv < 0.0 { 0.0 - bv } else { bv }
+        if ad > num {
+            num = ad
+        }
+        if ab > den {
+            den = ab
+        }
+    }
+    num / den
+}

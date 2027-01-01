@@ -16,9 +16,17 @@ test "engine handle lifecycle and last_error" {
     let buf: Vec<u8> = Vec.filled(64, 0u8)
     let n = last_error(h, mut buf.items.slice_mut(0, 64))
     assert n > 0i32
+    assert last_error_len(h) == n
     let small: Vec<u8> = Vec.filled(4, 0u8)
     assert last_error(h, mut small.items.slice_mut(0, 4)) == ERR_BUFFER_TOO_SMALL
     assert engine_free(h) == 0i32
     assert engine_free(h) == ERR_BAD_HANDLE
     assert step(h, 10u32) == ERR_BAD_HANDLE
+}
+
+test "gpu_error is recorded and returns ERR_INTERNAL" {
+    let h = engine_new(std.bytes.of_str("{}").view_of())
+    assert gpu_error(h, 3u32, std.bytes.of_str("device lost").view_of()) == ERR_INTERNAL
+    assert last_error_len(h) > 0i32
+    assert engine_free(h) == 0i32
 }
